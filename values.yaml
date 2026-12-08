@@ -112,6 +112,12 @@ lawContracts:
   redisUrl: ""              # empty -> in-chart redis
   sqlitePath: data/scraw.db
   jsonlPath: output/items.jl
+  schemaMigration:
+    # Idempotent initContainer: before the runner starts, ensure the persisted
+    # `contracts` table has the `download_pdf_url` column the image writes.
+    # No-op exit 0 when the DB/table/column already match; preserves existing rows.
+    # Embedded Python mirrors scripts/migrate-contracts-schema.py (keep in lockstep).
+    enabled: true
   persistence:
     enabled: true
     storageClassName: ""

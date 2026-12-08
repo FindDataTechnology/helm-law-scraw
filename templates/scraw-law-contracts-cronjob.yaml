@@ -21,6 +21,58 @@ spec:
         spec:
           {{- include "helm-law-scraw.imagePullSecrets" . | nindent 10 }}
           restartPolicy: OnFailure
+          {{- if and .Values.lawContracts.persistence.enabled .Values.lawContracts.schemaMigration.enabled }}
+          initContainers:
+            # Idempotent schema migration (change scraw-contracts-schema-fix):
+            # ensure the persisted `contracts` table has the `download_pdf_url`
+            # column the runner writes, preserving all existing rows. Runs before
+            # the runner on every Job; exits 0 in every no-op case. The embedded
+            # Python mirrors scripts/migrate-contracts-schema.py — keep in lockstep.
+            - name: schema-migrate
+              image: "{{ include "helm-law-scraw.image" (dict "repository" .Values.images.lawContracts.repository "tag" .Values.images.lawContracts.tag "registry" $.Values.registry) }}"
+              imagePullPolicy: {{ .Values.images.lawContracts.pullPolicy }}
+              env:
+                - name: SQLITE_PATH
+                  value: {{ .Values.lawContracts.sqlitePath | quote }}
+              volumeMounts:
+                - name: crawl-data
+                  mountPath: /app/data
+                  subPath: data
+              command:
+                - python3
+                - -c
+              args:
+                - |
+                  import os, sqlite3, sys
+                  DB = os.environ.get("SQLITE_PATH", "data/scraw.db")
+                  if not os.path.isabs(DB):
+                      DB = os.path.join("/app", DB)
+                  COLUMN = "download_pdf_url"
+                  TABLE = "contracts"
+                  def log(msg):
+                      print("[schema-migrate] " + msg, flush=True)
+                  if not os.path.exists(DB):
+                      log("DB not found at %s; first runner run will create it. exit 0" % DB)
+                      sys.exit(0)
+                  con = sqlite3.connect(DB)
+                  cur = con.cursor()
+                  tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                  if TABLE not in tables:
+                      log("%s table absent; first runner run will create it. exit 0" % TABLE)
+                      con.close(); sys.exit(0)
+                  before = cur.execute("PRAGMA table_info(%s)" % TABLE).fetchall()
+                  cols = {r[1] for r in before}
+                  log("BEFORE PRAGMA table_info(%s): %s" % (TABLE, before))
+                  if COLUMN in cols:
+                      log("column %s already present; no-op. exit 0" % COLUMN)
+                      con.close(); sys.exit(0)
+                  cur.execute("ALTER TABLE %s ADD COLUMN %s TEXT" % (TABLE, COLUMN))
+                  con.commit()
+                  after = cur.execute("PRAGMA table_info(%s)" % TABLE).fetchall()
+                  log("AFTER  PRAGMA table_info(%s): %s" % (TABLE, after))
+                  con.close()
+                  log("migration applied: added column %s" % COLUMN)
+          {{- end }}
           containers:
             - name: runner
               image: "{{ include "helm-law-scraw.image" (dict "repository" .Values.images.lawContracts.repository "tag" .Values.images.lawContracts.tag "registry" $.Values.registry) }}"
